@@ -108,7 +108,7 @@ def test_queues_endpoint_returns_all_six_queues(test_env):
             "hindi",
             "devanagari",
             "billing",
-            "medium",
+            "high",
         ),
         (
             {
