@@ -6,6 +6,19 @@ export interface HealthResponse {
   ticket_count: number;
 }
 
+export interface UserProfile {
+  id: number;
+  email: string;
+  full_name: string;
+  role: "admin" | "agent";
+}
+
+export interface LoginResponse {
+  access_token: string;
+  token_type: string;
+  user: UserProfile;
+}
+
 export interface QueueSummary {
   id: number;
   name: string;
@@ -24,6 +37,22 @@ export interface MessageItem {
   is_internal_note: boolean;
   body: string;
   drafted_by_ai: boolean;
+  created_at: string;
+}
+
+export interface CorrectionItem {
+  id: number;
+  ticket_id: number;
+  agent_id: number;
+  agent_name: string;
+  agent_email: string;
+  old_queue_id: number | null;
+  old_queue_name: string | null;
+  new_queue_id: number | null;
+  new_queue_name: string | null;
+  old_category: string | null;
+  new_category: string | null;
+  reason: string;
   created_at: string;
 }
 
@@ -49,6 +78,7 @@ export interface TicketItem {
 
 export interface TicketDetail extends TicketItem {
   messages: MessageItem[];
+  corrections: CorrectionItem[];
 }
 
 export interface TicketListResponse {
@@ -78,15 +108,104 @@ export interface ImportTicketsResponse {
   tickets: TicketItem[];
 }
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+export interface TicketReroutePayload {
+  new_queue?: string;
+  new_category?: string;
+  new_urgency?: string;
+  reason: string;
+}
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export interface RoutingRuleItem {
+  id: number;
+  name: string;
+  category: string | null;
+  keyword: string | null;
+  min_confidence: number;
+  target_queue_id: number;
+  target_queue: QueueSummary;
+  priority: number;
+  is_active: boolean;
+}
+
+export interface RoutingRuleCreatePayload {
+  name: string;
+  category?: string | null;
+  keyword?: string | null;
+  min_confidence: number;
+  target_queue: string;
+  priority: number;
+  is_active: boolean;
+}
+
+export interface RoutingRuleUpdatePayload {
+  name?: string;
+  category?: string;
+  clear_category?: boolean;
+  keyword?: string;
+  clear_keyword?: boolean;
+  min_confidence?: number;
+  target_queue?: string;
+  priority?: number;
+  is_active?: boolean;
+}
+
+export interface RoutingTestPayload {
+  subject: string;
+  body: string;
+  confidence_override?: number | null;
+}
+
+export interface RoutingTestResponse {
+  language: string;
+  script: string;
+  category: string;
+  urgency: string;
+  confidence: number;
+  target_queue: string;
+  routing_reason: string;
+  matched_keywords: string[];
+}
+
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+const TOKEN_STORAGE_KEY = "cehpoint_helpdesk_token";
+
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string | null): void {
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
+
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  tokenOverride?: string | null
+): Promise<T> {
+  const token = tokenOverride !== undefined ? tokenOverride : getStoredToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...((init?.headers as Record<string, string>) || {}),
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   const response = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
     ...init,
+    headers,
   });
 
   if (!response.ok) {
@@ -105,11 +224,30 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(detail);
   }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
   return response.json() as Promise<T>;
 }
 
 export function fetchHealth(): Promise<HealthResponse> {
   return request<HealthResponse>("/health");
+}
+
+export function loginRequest(email: string, password: string): Promise<LoginResponse> {
+  return request<LoginResponse>(
+    "/api/auth/login",
+    {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    },
+    null
+  );
+}
+
+export function fetchMe(token?: string | null): Promise<UserProfile> {
+  return request<UserProfile>("/api/auth/me", undefined, token);
 }
 
 export function fetchQueues(): Promise<QueueItem[]> {
@@ -149,6 +287,53 @@ export function submitPublicTicket(payload: PublicTicketPayload): Promise<Public
 
 export function importTicketsJson(payload: unknown): Promise<ImportTicketsResponse> {
   return request<ImportTicketsResponse>("/api/tickets/import", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function rerouteTicket(
+  ticketNumber: string,
+  payload: TicketReroutePayload
+): Promise<TicketDetail> {
+  return request<TicketDetail>(
+    `/api/tickets/${encodeURIComponent(ticketNumber)}/reroute`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function fetchRules(): Promise<RoutingRuleItem[]> {
+  return request<RoutingRuleItem[]>("/api/rules");
+}
+
+export function createRule(payload: RoutingRuleCreatePayload): Promise<RoutingRuleItem> {
+  return request<RoutingRuleItem>("/api/rules", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateRule(
+  ruleId: number,
+  payload: RoutingRuleUpdatePayload
+): Promise<RoutingRuleItem> {
+  return request<RoutingRuleItem>(`/api/rules/${ruleId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteRule(ruleId: number): Promise<void> {
+  return request<void>(`/api/rules/${ruleId}`, {
+    method: "DELETE",
+  });
+}
+
+export function testRouting(payload: RoutingTestPayload): Promise<RoutingTestResponse> {
+  return request<RoutingTestResponse>("/api/rules/test", {
     method: "POST",
     body: JSON.stringify(payload),
   });

@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Cehpoint Multilingual Helpdesk"
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.0"
     environment: str = "development"
 
     database_url: str = f"sqlite:///{DEFAULT_SQLITE_PATH.as_posix()}"

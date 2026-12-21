@@ -3,9 +3,10 @@
 from datetime import datetime, timedelta, timezone
 import re
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.classifier import CRITICAL_SECURITY_KEYWORDS
 from backend.app.models import Queue, RoutingRule, Ticket
 
 TICKET_NUMBER_RE = re.compile(r"^TKT-(\d{4})-(\d+)$")
@@ -37,12 +38,22 @@ def route_ticket(
     confidence: float,
     urgency: str,
 ) -> tuple[Queue, str]:
-    """Select the target Queue and explain the matched rule."""
+    """Select the target Queue and explain the matched rule.
+
+    Priority order:
+    1. Active keyword rules ordered by priority (security rules bypass min_confidence).
+    2. Deterministic critical security safeguard (ransomware / hacked / active breach).
+    3. Active category rules ordered by priority (routing to triage if below rule.min_confidence).
+    4. Global triage rule floor (if min_confidence > 0 on a catch-all triage rule).
+    5. Default low-confidence fallback (< 0.50) to triage.
+    6. Category default mapping fallback.
+    """
     text = f"{subject} {body}".lower()
-    queues_by_name = {
-        q.name: q for q in db.scalars(select(Queue)).all()
-    }
+    queues_by_name = {q.name: q for q in db.scalars(select(Queue)).all()}
     queues_by_id = {q.id: q for q in queues_by_name.values()}
+
+    if not queues_by_name:
+        raise RuntimeError("No queues exist in the database. Run backend/seed.py first.")
 
     rules = db.scalars(
         select(RoutingRule)
@@ -50,32 +61,79 @@ def route_ticket(
         .order_by(RoutingRule.priority.asc(), RoutingRule.id.asc())
     ).all()
 
-    # Pass 1: evaluate keyword rules first (highest-priority security/escalation matches)
+    security_queue = queues_by_name.get("security")
+    triage_queue = queues_by_name.get("triage")
+
+    # 1. Active keyword rules (security escalations fire even on low confidence).
     for rule in rules:
         if rule.keyword and rule.keyword.lower() in text:
-            if confidence >= rule.min_confidence or rule.target_queue_id == queues_by_name.get("security", Queue(id=-1)).id:
-                if rule.category is None or rule.category == category:
-                    queue = queues_by_id.get(rule.target_queue_id)
-                    if queue:
-                        return queue, f"keyword rule '{rule.name}'"
+            if rule.category is not None and rule.category != category:
+                continue
+            target = queues_by_id.get(rule.target_queue_id)
+            if not target:
+                continue
+            is_security_rule = security_queue is not None and target.id == security_queue.id
+            if is_security_rule or confidence >= rule.min_confidence:
+                return target, f"keyword rule '{rule.name}'"
+            if triage_queue is not None:
+                return (
+                    triage_queue,
+                    (
+                        f"confidence {confidence:.2f} below keyword rule '{rule.name}' "
+                        f"threshold {rule.min_confidence:.2f}; routed to triage"
+                    ),
+                )
 
-    # Pass 2: evaluate category-level rules respecting min_confidence
+    # 2. Hard safeguard for critical security incidents even if rules were edited/deleted.
+    if security_queue is not None and (
+        any(kw in text for kw in CRITICAL_SECURITY_KEYWORDS)
+        or (category == "security incident" and urgency == "urgent")
+    ):
+        return security_queue, "urgent security escalation safeguard"
+
+    # 3. Active category rules (checking min_confidence -> triage when below threshold).
     for rule in rules:
         if not rule.keyword and rule.category and rule.category == category:
+            target = queues_by_id.get(rule.target_queue_id)
+            if not target:
+                continue
             if confidence >= rule.min_confidence:
-                queue = queues_by_id.get(rule.target_queue_id)
-                if queue:
-                    return queue, f"category rule '{rule.name}'"
+                return target, f"category rule '{rule.name}'"
+            if triage_queue is not None:
+                return (
+                    triage_queue,
+                    (
+                        f"confidence {confidence:.2f} below rule '{rule.name}' "
+                        f"min_confidence {rule.min_confidence:.2f}; routed to triage"
+                    ),
+                )
 
-    # Security urgent safeguard even if custom rules are minimal
-    if category == "security incident" and urgency == "urgent" and "security" in queues_by_name:
-        return queues_by_name["security"], "urgent security safeguard"
+    # 4. Global triage rule floor (if admin sets min_confidence > 0 on a catch-all triage rule).
+    if triage_queue is not None:
+        for rule in rules:
+            if (
+                not rule.keyword
+                and not rule.category
+                and rule.target_queue_id == triage_queue.id
+                and rule.min_confidence > 0
+                and confidence < rule.min_confidence
+            ):
+                return (
+                    triage_queue,
+                    (
+                        f"confidence {confidence:.2f} below triage threshold "
+                        f"{rule.min_confidence:.2f} ('{rule.name}')"
+                    ),
+                )
 
-    # Low-confidence fallback goes to triage queue
-    if confidence < 0.5 and "triage" in queues_by_name:
-        return queues_by_name["triage"], "low-confidence triage fallback"
+    # 5. Default low-confidence fallback to triage.
+    if confidence < 0.5 and triage_queue is not None:
+        return (
+            triage_queue,
+            f"low-confidence fallback ({confidence:.2f} < 0.50); routed to triage",
+        )
 
-    # Direct mapping fallback by category
+    # 6. Direct mapping fallback by category.
     category_to_queue = {
         "billing": "billing",
         "technical": "technical",
@@ -87,11 +145,7 @@ def route_ticket(
     if mapped_name in queues_by_name:
         return queues_by_name[mapped_name], f"default '{mapped_name}' mapping"
 
-    # Absolute fallback
-    fallback = next(iter(queues_by_name.values()), None)
-    if fallback is None:
-        raise RuntimeError("No queues exist in the database. Run backend/seed.py first.")
-    return fallback, "first available queue"
+    return next(iter(queues_by_name.values())), "first available queue"
 
 
 def compute_sla_due_at(queue: Queue, created_at: datetime, urgency: str) -> datetime:

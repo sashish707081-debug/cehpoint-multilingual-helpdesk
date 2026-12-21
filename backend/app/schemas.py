@@ -71,8 +71,89 @@ class TicketOut(BaseModel):
     preview: str = ""
 
 
+class CorrectionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    ticket_id: int
+    agent_id: int
+    agent_name: str
+    agent_email: str
+    old_queue_id: Optional[int] = None
+    old_queue_name: Optional[str] = None
+    new_queue_id: Optional[int] = None
+    new_queue_name: Optional[str] = None
+    old_category: Optional[str] = None
+    new_category: Optional[str] = None
+    reason: str
+    created_at: datetime
+
+
 class TicketDetailOut(TicketOut):
     messages: list[MessageOut] = Field(default_factory=list)
+    corrections: list[CorrectionOut] = Field(default_factory=list)
+
+
+class TicketRerouteRequest(BaseModel):
+    new_queue: Optional[QueueName] = None
+    new_category: Optional[TicketCategory] = None
+    new_urgency: Optional[TicketUrgency] = None
+    reason: str = Field(..., min_length=3, max_length=1000)
+
+
+class RoutingRuleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    category: Optional[str] = None
+    keyword: Optional[str] = None
+    min_confidence: float
+    target_queue_id: int
+    target_queue: QueueSummary
+    priority: int
+    is_active: bool
+
+
+class RoutingRuleCreate(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    category: Optional[TicketCategory] = None
+    keyword: Optional[str] = Field(default=None, max_length=120)
+    min_confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    target_queue_id: Optional[int] = None
+    target_queue: Optional[QueueName] = None
+    priority: int = Field(default=50, ge=1, le=1000)
+    is_active: bool = True
+
+
+class RoutingRuleUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    category: Optional[TicketCategory] = None
+    clear_category: bool = False
+    keyword: Optional[str] = Field(default=None, max_length=120)
+    clear_keyword: bool = False
+    min_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    target_queue_id: Optional[int] = None
+    target_queue: Optional[QueueName] = None
+    priority: Optional[int] = Field(default=None, ge=1, le=1000)
+    is_active: Optional[bool] = None
+
+
+class RoutingTestRequest(BaseModel):
+    subject: str = Field(..., min_length=2, max_length=300)
+    body: str = Field(..., min_length=2, max_length=8000)
+    confidence_override: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+
+
+class RoutingTestResponse(BaseModel):
+    language: str
+    script: str
+    category: str
+    urgency: str
+    confidence: float
+    target_queue: str
+    routing_reason: str
+    matched_keywords: list[str] = Field(default_factory=list)
 
 
 class TicketListResponse(BaseModel):

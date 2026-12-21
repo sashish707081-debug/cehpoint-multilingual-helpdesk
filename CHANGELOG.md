@@ -2,6 +2,21 @@
 
 All notable changes to Cehpoint Multilingual Helpdesk will be documented in this file.
 
+## [0.2.0] - 2026-12-21 (Day 2: Classification, Routing Rules, Triage & Agent Corrections)
+
+### Added
+- Offline classifier evaluation CLI (`backend/evaluate.py`) outputting `data/evaluation_report.json` and `docs/evaluation.md` with per-language language, script, category, urgency accuracy, and critical security recall.
+- Admin-only Routing Rules CRUD endpoints (`GET/POST/PATCH/DELETE /api/rules`) plus `POST /api/rules/test` live routing simulator protected by admin JWT role.
+- Agent/Admin ticket reroute endpoint (`POST /api/tickets/{ticket_ref}/reroute`) updating queue/category/urgency, recording `Correction` audit rows, and appending system audit messages to the ticket thread.
+- Frontend `AuthContext`, `LoginModal` with role indicator (`admin` / `agent`) and logout control, `RoutingRulesView` admin page (create/edit/toggle/reorder priority/test threshold), and reroute form + audit history panel inside `TicketDrawer`.
+- Day 2 pytest suite (`tests/test_day2.py`) covering >=95% offline language detection across all 600 tickets, mixed-script regression (`TKT-2026-0601`), security escalation, low-confidence triage, RBAC rule CRUD, and reroute audit logging.
+
+### Fixed
+- Mixed-script detection in `backend/app/classifier.py`: prioritizes non-Latin Indic script characters in the body when the subject is English (e.g. English subject + Bangla body -> `bangla` / `bengali`).
+- Excluded ambiguous English stopwords (`the`, `main`, `par`, `be`, `mat`, `bar`) from triggering romanised Hinglish/Banglish false positives.
+- Expanded romanised Hinglish and Banglish lexicons to bring offline language detection across all 5 languages above 95%.
+- Enforced `min_confidence` triage routing in `backend/app/routing.py` for non-security rules while preserving deterministic urgent security escalation.
+
 ## [0.1.0] - 2026-12-21 (Day 1: Data & Thin Slice)
 
 ### Added

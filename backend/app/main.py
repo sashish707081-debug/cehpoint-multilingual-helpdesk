@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, joinedload
 from backend.app.classifier import classify_ticket
 from backend.app.config import settings
 from backend.app.database import Base, engine, get_db
-from backend.app.models import Message, Queue, Ticket, User
+from backend.app.models import Correction, Message, Queue, RoutingRule, Ticket, User
 from backend.app.routing import (
     compute_sla_due_at,
     ensure_default_queues,
@@ -22,6 +22,7 @@ from backend.app.routing import (
     route_ticket,
 )
 from backend.app.schemas import (
+    CorrectionOut,
     EmailImportItem,
     HealthResponse,
     ImportEnvelope,
@@ -31,9 +32,15 @@ from backend.app.schemas import (
     PublicTicketResponse,
     QueueOut,
     QueueSummary,
+    RoutingRuleCreate,
+    RoutingRuleOut,
+    RoutingRuleUpdate,
+    RoutingTestRequest,
+    RoutingTestResponse,
     TicketDetailOut,
     TicketListResponse,
     TicketOut,
+    TicketRerouteRequest,
     TokenResponse,
     UserOut,
 )
@@ -130,6 +137,98 @@ def _get_current_user(
             detail="User not found.",
         )
     return user
+
+
+def _require_admin(current_user: User = Depends(_get_current_user)) -> User:
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin privileges required.",
+        )
+    return current_user
+
+
+def _require_agent_or_admin(current_user: User = Depends(_get_current_user)) -> User:
+    if current_user.role not in {"admin", "agent"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Agent or admin privileges required.",
+        )
+    return current_user
+
+
+def _serialize_corrections(
+    db: Session,
+    corrections: list[Correction],
+) -> list[CorrectionOut]:
+    if not corrections:
+        return []
+    queues_by_id = {q.id: q.name for q in db.scalars(select(Queue)).all()}
+    result: list[CorrectionOut] = []
+    for corr in sorted(corrections, key=lambda c: (c.created_at, c.id)):
+        result.append(
+            CorrectionOut(
+                id=corr.id,
+                ticket_id=corr.ticket_id,
+                agent_id=corr.agent_id,
+                agent_name=corr.agent.full_name,
+                agent_email=corr.agent.email,
+                old_queue_id=corr.old_queue_id,
+                old_queue_name=queues_by_id.get(corr.old_queue_id) if corr.old_queue_id else None,
+                new_queue_id=corr.new_queue_id,
+                new_queue_name=queues_by_id.get(corr.new_queue_id) if corr.new_queue_id else None,
+                old_category=corr.old_category,
+                new_category=corr.new_category,
+                reason=corr.reason,
+                created_at=corr.created_at,
+            )
+        )
+    return result
+
+
+def _serialize_rule(rule: RoutingRule) -> RoutingRuleOut:
+    return RoutingRuleOut(
+        id=rule.id,
+        name=rule.name,
+        category=rule.category,
+        keyword=rule.keyword,
+        min_confidence=rule.min_confidence,
+        target_queue_id=rule.target_queue_id,
+        target_queue=QueueSummary(
+            id=rule.target_queue.id,
+            name=rule.target_queue.name,
+            sla_minutes=rule.target_queue.sla_minutes,
+        ),
+        priority=rule.priority,
+        is_active=rule.is_active,
+    )
+
+
+def _resolve_target_queue(
+    db: Session,
+    target_queue_id: Optional[int],
+    target_queue_name: Optional[str],
+) -> Queue:
+    if target_queue_id is not None:
+        q = db.get(Queue, target_queue_id)
+        if q is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Queue id {target_queue_id} not found.",
+            )
+        return q
+    if target_queue_name:
+        q = db.scalar(select(Queue).where(Queue.name == target_queue_name.lower()))
+        if q is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Queue '{target_queue_name}' not found.",
+            )
+        return q
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail="Provide target_queue_id or target_queue.",
+    )
 
 
 @app.get("/health", response_model=HealthResponse, tags=["system"])
@@ -295,8 +394,12 @@ def list_tickets(
 
 @app.get("/api/tickets/{ticket_ref}", response_model=TicketDetailOut, tags=["tickets"])
 def get_ticket_detail(ticket_ref: str, db: Session = Depends(get_db)) -> TicketDetailOut:
-    """Fetch a single ticket with its message thread by ID or ticket number."""
-    stmt = select(Ticket).options(joinedload(Ticket.queue), joinedload(Ticket.messages))
+    """Fetch a single ticket with its message thread and reroute audit history."""
+    stmt = select(Ticket).options(
+        joinedload(Ticket.queue),
+        joinedload(Ticket.messages),
+        joinedload(Ticket.corrections).joinedload(Correction.agent),
+    )
     if ticket_ref.isdigit():
         stmt = stmt.where(Ticket.id == int(ticket_ref))
     else:
@@ -313,6 +416,292 @@ def get_ticket_detail(ticket_ref: str, db: Session = Depends(get_db)) -> TicketD
     return TicketDetailOut(
         **base.model_dump(),
         messages=sorted(ticket.messages, key=lambda m: (m.created_at, m.id)),
+        corrections=_serialize_corrections(db, ticket.corrections),
+    )
+
+
+@app.post(
+    "/api/tickets/{ticket_ref}/reroute",
+    response_model=TicketDetailOut,
+    tags=["tickets"],
+)
+def reroute_ticket(
+    ticket_ref: str,
+    payload: TicketRerouteRequest,
+    current_user: User = Depends(_require_agent_or_admin),
+    db: Session = Depends(get_db),
+) -> TicketDetailOut:
+    """Allow an authenticated agent or admin to reroute a ticket with full audit logging."""
+    stmt = select(Ticket).options(
+        joinedload(Ticket.queue),
+        joinedload(Ticket.messages),
+        joinedload(Ticket.corrections).joinedload(Correction.agent),
+    )
+    if ticket_ref.isdigit():
+        stmt = stmt.where(Ticket.id == int(ticket_ref))
+    else:
+        stmt = stmt.where(Ticket.ticket_number == ticket_ref.upper())
+
+    ticket = db.scalars(stmt).unique().first()
+    if ticket is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Ticket '{ticket_ref}' not found.",
+        )
+
+    old_queue = ticket.queue
+    old_category = ticket.category
+    old_urgency = ticket.urgency
+
+    new_queue = old_queue
+    if payload.new_queue and payload.new_queue != old_queue.name:
+        target = db.scalar(select(Queue).where(Queue.name == payload.new_queue))
+        if target is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Queue '{payload.new_queue}' not found.",
+            )
+        new_queue = target
+
+    new_category = payload.new_category or old_category
+    new_urgency = payload.new_urgency or old_urgency
+
+    if (
+        new_queue.id == old_queue.id
+        and new_category == old_category
+        and new_urgency == old_urgency
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No changes requested: specify a different queue, category, or urgency.",
+        )
+
+    now = datetime.now(timezone.utc)
+    reason = payload.reason.strip()
+
+    ticket.queue_id = new_queue.id
+    ticket.category = new_category
+    ticket.urgency = new_urgency
+    ticket.sla_due_at = compute_sla_due_at(new_queue, ticket.created_at, new_urgency)
+
+    correction = Correction(
+        ticket_id=ticket.id,
+        agent_id=current_user.id,
+        old_queue_id=old_queue.id,
+        new_queue_id=new_queue.id,
+        old_category=old_category,
+        new_category=new_category,
+        reason=reason,
+        created_at=now,
+    )
+    db.add(correction)
+
+    changes: list[str] = []
+    if new_queue.id != old_queue.id:
+        changes.append(f"queue '{old_queue.name}' -> '{new_queue.name}'")
+    if new_category != old_category:
+        changes.append(f"category '{old_category}' -> '{new_category}'")
+    if new_urgency != old_urgency:
+        changes.append(f"urgency '{old_urgency}' -> '{new_urgency}'")
+
+    audit_msg = Message(
+        ticket_id=ticket.id,
+        sender_type="system",
+        is_internal_note=True,
+        body=(
+            f"Rerouted by {current_user.full_name} ({current_user.role}): "
+            f"{', '.join(changes)}. Reason: {reason}"
+        ),
+        drafted_by_ai=False,
+        created_at=now,
+    )
+    db.add(audit_msg)
+    db.commit()
+
+    refreshed = db.scalars(
+        select(Ticket)
+        .options(
+            joinedload(Ticket.queue),
+            joinedload(Ticket.messages),
+            joinedload(Ticket.corrections).joinedload(Correction.agent),
+        )
+        .where(Ticket.id == ticket.id)
+    ).unique().one()
+
+    base = _serialize_ticket(refreshed)
+    return TicketDetailOut(
+        **base.model_dump(),
+        messages=sorted(refreshed.messages, key=lambda m: (m.created_at, m.id)),
+        corrections=_serialize_corrections(db, refreshed.corrections),
+    )
+
+
+@app.get("/api/rules", response_model=list[RoutingRuleOut], tags=["rules"])
+def list_routing_rules(
+    _admin: User = Depends(_require_admin),
+    db: Session = Depends(get_db),
+) -> list[RoutingRuleOut]:
+    """List all routing rules ordered by priority (admin only)."""
+    ensure_default_queues(db)
+    rules = (
+        db.scalars(
+            select(RoutingRule)
+            .options(joinedload(RoutingRule.target_queue))
+            .order_by(RoutingRule.priority.asc(), RoutingRule.id.asc())
+        )
+        .unique()
+        .all()
+    )
+    return [_serialize_rule(r) for r in rules]
+
+
+@app.post(
+    "/api/rules",
+    response_model=RoutingRuleOut,
+    status_code=status.HTTP_201_CREATED,
+    tags=["rules"],
+)
+def create_routing_rule(
+    payload: RoutingRuleCreate,
+    _admin: User = Depends(_require_admin),
+    db: Session = Depends(get_db),
+) -> RoutingRuleOut:
+    """Create a new editable routing rule (admin only)."""
+    ensure_default_queues(db)
+    existing = db.scalar(select(RoutingRule).where(RoutingRule.name == payload.name.strip()))
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Routing rule '{payload.name}' already exists.",
+        )
+
+    target_queue = _resolve_target_queue(db, payload.target_queue_id, payload.target_queue)
+    rule = RoutingRule(
+        name=payload.name.strip(),
+        category=payload.category,
+        keyword=payload.keyword.strip() if payload.keyword and payload.keyword.strip() else None,
+        min_confidence=payload.min_confidence,
+        target_queue_id=target_queue.id,
+        priority=payload.priority,
+        is_active=payload.is_active,
+    )
+    db.add(rule)
+    db.commit()
+    loaded = db.scalars(
+        select(RoutingRule)
+        .options(joinedload(RoutingRule.target_queue))
+        .where(RoutingRule.id == rule.id)
+    ).one()
+    return _serialize_rule(loaded)
+
+
+@app.patch("/api/rules/{rule_id}", response_model=RoutingRuleOut, tags=["rules"])
+def update_routing_rule(
+    rule_id: int,
+    payload: RoutingRuleUpdate,
+    _admin: User = Depends(_require_admin),
+    db: Session = Depends(get_db),
+) -> RoutingRuleOut:
+    """Update a routing rule's keyword, category, threshold, priority, or status (admin only)."""
+    rule = db.get(RoutingRule, rule_id)
+    if rule is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Routing rule {rule_id} not found.",
+        )
+
+    if payload.name is not None:
+        new_name = payload.name.strip()
+        dup = db.scalar(
+            select(RoutingRule).where(RoutingRule.name == new_name, RoutingRule.id != rule_id)
+        )
+        if dup is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Routing rule '{new_name}' already exists.",
+            )
+        rule.name = new_name
+
+    if payload.clear_category:
+        rule.category = None
+    elif payload.category is not None:
+        rule.category = payload.category
+
+    if payload.clear_keyword:
+        rule.keyword = None
+    elif payload.keyword is not None:
+        rule.keyword = payload.keyword.strip() or None
+
+    if payload.min_confidence is not None:
+        rule.min_confidence = payload.min_confidence
+
+    if payload.target_queue_id is not None or payload.target_queue is not None:
+        target_queue = _resolve_target_queue(db, payload.target_queue_id, payload.target_queue)
+        rule.target_queue_id = target_queue.id
+
+    if payload.priority is not None:
+        rule.priority = payload.priority
+
+    if payload.is_active is not None:
+        rule.is_active = payload.is_active
+
+    db.commit()
+    loaded = db.scalars(
+        select(RoutingRule)
+        .options(joinedload(RoutingRule.target_queue))
+        .where(RoutingRule.id == rule.id)
+    ).one()
+    return _serialize_rule(loaded)
+
+
+@app.delete("/api/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT, tags=["rules"])
+def delete_routing_rule(
+    rule_id: int,
+    _admin: User = Depends(_require_admin),
+    db: Session = Depends(get_db),
+) -> None:
+    """Delete a routing rule (admin only)."""
+    rule = db.get(RoutingRule, rule_id)
+    if rule is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Routing rule {rule_id} not found.",
+        )
+    db.delete(rule)
+    db.commit()
+
+
+@app.post("/api/rules/test", response_model=RoutingTestResponse, tags=["rules"])
+def test_routing_rules(
+    payload: RoutingTestRequest,
+    _admin: User = Depends(_require_admin),
+    db: Session = Depends(get_db),
+) -> RoutingTestResponse:
+    """Simulate classification and active rule routing without persisting a ticket (admin only)."""
+    ensure_default_queues(db)
+    classified = classify_ticket(subject=payload.subject, body=payload.body)
+    effective_conf = (
+        payload.confidence_override
+        if payload.confidence_override is not None
+        else classified.confidence
+    )
+    target_queue, routing_reason = route_ticket(
+        db,
+        subject=payload.subject,
+        body=payload.body,
+        category=classified.category,
+        confidence=effective_conf,
+        urgency=classified.urgency,
+    )
+    return RoutingTestResponse(
+        language=classified.language,
+        script=classified.script,
+        category=classified.category,
+        urgency=classified.urgency,
+        confidence=effective_conf,
+        target_queue=target_queue.name,
+        routing_reason=routing_reason,
+        matched_keywords=classified.matched_keywords,
     )
 
 

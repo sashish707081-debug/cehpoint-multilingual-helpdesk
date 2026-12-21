@@ -1,0 +1,70 @@
+{
+  "generated_at": "2026-12-21T17:42:07.204253+00:00",
+  "dataset": "data/tickets_600.json",
+  "total_tickets": 600,
+  "overall": {
+    "language_accuracy": 1.0,
+    "language_correct": 600,
+    "script_accuracy": 1.0,
+    "category_accuracy": 0.88,
+    "category_correct": 528,
+    "urgency_accuracy": 0.7433,
+    "urgency_correct": 446,
+    "critical_security_recall": 1.0,
+    "critical_security_detected": 29,
+    "critical_security_total": 29
+  },
+  "per_language": {
+    "english": {
+      "count": 120,
+      "language_correct": 120,
+      "language_accuracy": 1.0,
+      "script_accuracy": 1.0,
+      "category_correct": 112,
+      "category_accuracy": 0.9333,
+      "urgency_correct": 101,
+      "urgency_accuracy": 0.8417
+    },
+    "hindi": {
+      "count": 120,
+      "language_correct": 120,
+      "language_accuracy": 1.0,
+      "script_accuracy": 1.0,
+      "category_correct": 101,
+      "category_accuracy": 0.8417,
+      "urgency_correct": 91,
+      "urgency_accuracy": 0.7583
+    },
+    "hinglish": {
+      "count": 120,
+      "language_correct": 120,
+      "language_accuracy": 1.0,
+      "script_accuracy": 1.0,
+      "category_correct": 107,
+      "category_accuracy": 0.8917,
+      "urgency_correct": 82,
+      "urgency_accuracy": 0.6833
+    },
+    "bangla": {
+      "count": 120,
+      "language_correct": 120,
+      "language_accuracy": 1.0,
+      "script_accuracy": 1.0,
+      "category_correct": 98,
+      "category_accuracy": 0.8167,
+      "urgency_correct": 87,
+      "urgency_accuracy": 0.725
+    },
+    "banglish": {
+      "count": 120,
+      "language_correct": 120,
+      "language_accuracy": 1.0,
+      "script_accuracy": 1.0,
+      "category_correct": 110,
+      "category_accuracy": 0.9167,
+      "urgency_correct": 85,
+      "urgency_accuracy": 0.7083
+    }
+  },
+  "language_confusions": {}
+}
