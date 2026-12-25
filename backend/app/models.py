@@ -46,6 +46,10 @@ class User(Base):
         back_populates="agent",
         cascade="all, delete-orphan",
     )
+    assigned_tickets: Mapped[list["Ticket"]] = relationship(
+        back_populates="assigned_agent",
+        foreign_keys="Ticket.assigned_agent_id",
+    )
 
 
 class Queue(Base):
@@ -133,7 +137,20 @@ class Ticket(Base):
         nullable=False,
         index=True,
     )
+    assigned_agent_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     sla_due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    first_responded_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -142,6 +159,10 @@ class Ticket(Base):
     )
 
     queue: Mapped["Queue"] = relationship(back_populates="tickets")
+    assigned_agent: Mapped[Optional["User"]] = relationship(
+        back_populates="assigned_tickets",
+        foreign_keys=[assigned_agent_id],
+    )
     messages: Mapped[list["Message"]] = relationship(
         back_populates="ticket",
         cascade="all, delete-orphan",

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  BarChart3,
   Globe2,
   Inbox,
   LogIn,
@@ -17,10 +18,11 @@ import { ImportModal } from "./components/ImportModal";
 import { LoginModal } from "./components/LoginModal";
 import { PublicSubmitView } from "./components/PublicSubmitView";
 import { QueueInboxView } from "./components/QueueInboxView";
+import { ReportsView } from "./components/ReportsView";
 import { RoutingRulesView } from "./components/RoutingRulesView";
 import { TicketDrawer } from "./components/TicketDrawer";
 
-type ActiveTab = "inbox" | "submit" | "rules";
+type ActiveTab = "inbox" | "submit" | "rules" | "reports";
 
 export default function App() {
   const { user, isAdmin, logout } = useAuth();
@@ -116,6 +118,18 @@ export default function App() {
                 <Sliders className="h-3.5 w-3.5" />
                 Routing Rules
               </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("reports")}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  activeTab === "reports"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <BarChart3 className="h-3.5 w-3.5" />
+                Reports
+              </button>
             </nav>
 
             <button
@@ -178,6 +192,9 @@ export default function App() {
         )}
         {activeTab === "rules" && (
           <RoutingRulesView onOpenLogin={() => setLoginOpen(true)} />
+        )}
+        {activeTab === "reports" && (
+          <ReportsView onOpenLogin={() => setLoginOpen(true)} />
         )}
       </main>
 

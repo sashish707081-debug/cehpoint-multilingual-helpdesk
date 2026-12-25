@@ -70,10 +70,56 @@ export interface TicketItem {
   status: "open" | "in_progress" | "pending" | "resolved" | "closed";
   queue_id: number;
   queue: QueueSummary;
+  assigned_agent_id: number | null;
+  assigned_agent: UserProfile | null;
   sla_due_at: string;
+  sla_remaining_seconds: number;
+  sla_breached: boolean;
+  first_responded_at: string | null;
+  resolved_at: string | null;
   created_at: string;
   message_count: number;
   preview: string;
+}
+
+export interface DraftReplyResponse {
+  draft: string;
+  language: string;
+  script: string;
+  source: "offline_template" | "gemini";
+}
+
+export interface QueueSlaMetric {
+  queue: string;
+  total: number;
+  within_sla: number;
+  breached: number;
+  compliance_rate: number;
+}
+
+export interface MisclassifiedPair {
+  language: string;
+  old_category: string | null;
+  new_category: string | null;
+  old_queue: string | null;
+  new_queue: string | null;
+  count: number;
+}
+
+export interface ReportsSummary {
+  total_tickets: number;
+  counts_by_queue: Record<string, number>;
+  counts_by_language: Record<string, number>;
+  counts_by_urgency: Record<string, number>;
+  counts_by_status: Record<string, number>;
+  sla_compliance_rate: number;
+  total_breached: number;
+  sla_by_queue: QueueSlaMetric[];
+  avg_first_response_minutes: number | null;
+  avg_resolution_minutes: number | null;
+  total_corrections: number;
+  recent_corrections: CorrectionItem[];
+  top_misclassified_pairs: MisclassifiedPair[];
 }
 
 export interface TicketDetail extends TicketItem {
@@ -337,4 +383,60 @@ export function testRouting(payload: RoutingTestPayload): Promise<RoutingTestRes
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function fetchAgents(): Promise<UserProfile[]> {
+  return request<UserProfile[]>("/api/agents");
+}
+
+export function assignTicket(
+  ticketNumber: string,
+  agentId?: number
+): Promise<TicketDetail> {
+  return request<TicketDetail>(
+    `/api/tickets/${encodeURIComponent(ticketNumber)}/assign`,
+    {
+      method: "POST",
+      body: JSON.stringify(agentId !== undefined ? { agent_id: agentId } : {}),
+    }
+  );
+}
+
+export function replyToTicket(
+  ticketNumber: string,
+  payload: { body: string; is_internal_note: boolean; drafted_by_ai?: boolean }
+): Promise<TicketDetail> {
+  return request<TicketDetail>(
+    `/api/tickets/${encodeURIComponent(ticketNumber)}/reply`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function updateTicketStatus(
+  ticketNumber: string,
+  status: TicketItem["status"]
+): Promise<TicketDetail> {
+  return request<TicketDetail>(
+    `/api/tickets/${encodeURIComponent(ticketNumber)}/status`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }
+  );
+}
+
+export function draftTicketReply(ticketNumber: string): Promise<DraftReplyResponse> {
+  return request<DraftReplyResponse>(
+    `/api/tickets/${encodeURIComponent(ticketNumber)}/draft-reply`,
+    {
+      method: "POST",
+    }
+  );
+}
+
+export function fetchReportsSummary(): Promise<ReportsSummary> {
+  return request<ReportsSummary>("/api/reports/summary");
 }

@@ -1,4 +1,6 @@
 from pathlib import Path
+from typing import Optional
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +29,9 @@ class Settings(BaseSettings):
     public_rate_limit: str = "20/minute"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
     auto_create_tables: bool = True
+
+    gemini_api_key: Optional[str] = None
+    gemini_model: str = "gemini-2.5-flash"
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -49,6 +49,15 @@ class MessageOut(BaseModel):
     created_at: datetime
 
 
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email: str
+    full_name: str
+    role: str
+
+
 class TicketOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -65,7 +74,13 @@ class TicketOut(BaseModel):
     status: str
     queue_id: int
     queue: QueueSummary
+    assigned_agent_id: Optional[int] = None
+    assigned_agent: Optional[UserOut] = None
     sla_due_at: datetime
+    sla_remaining_seconds: int = 0
+    sla_breached: bool = False
+    first_responded_at: Optional[datetime] = None
+    resolved_at: Optional[datetime] = None
     created_at: datetime
     message_count: int = 0
     preview: str = ""
@@ -217,16 +232,61 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
-class UserOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    email: str
-    full_name: str
-    role: str
-
-
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserOut
+
+
+class TicketAssignRequest(BaseModel):
+    agent_id: Optional[int] = None
+
+
+class TicketReplyRequest(BaseModel):
+    body: str = Field(..., min_length=1, max_length=12000)
+    is_internal_note: bool = False
+    drafted_by_ai: bool = False
+
+
+class TicketStatusUpdateRequest(BaseModel):
+    status: TicketStatus
+
+
+class DraftReplyResponse(BaseModel):
+    draft: str
+    language: str
+    script: str
+    source: Literal["offline_template", "gemini"]
+
+
+class QueueSlaMetric(BaseModel):
+    queue: str
+    total: int
+    within_sla: int
+    breached: int
+    compliance_rate: float
+
+
+class MisclassifiedPair(BaseModel):
+    language: str
+    old_category: Optional[str] = None
+    new_category: Optional[str] = None
+    old_queue: Optional[str] = None
+    new_queue: Optional[str] = None
+    count: int
+
+
+class ReportsSummaryOut(BaseModel):
+    total_tickets: int
+    counts_by_queue: dict[str, int]
+    counts_by_language: dict[str, int]
+    counts_by_urgency: dict[str, int]
+    counts_by_status: dict[str, int]
+    sla_compliance_rate: float
+    total_breached: int
+    sla_by_queue: list[QueueSlaMetric]
+    avg_first_response_minutes: Optional[float] = None
+    avg_resolution_minutes: Optional[float] = None
+    total_corrections: int
+    recent_corrections: list[CorrectionOut]
+    top_misclassified_pairs: list[MisclassifiedPair]

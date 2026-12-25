@@ -1,3 +1,4 @@
+from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional, Union
@@ -8,9 +9,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, inspect, or_, select, text
 from sqlalchemy.orm import Session, joinedload
 
+from backend.app.ai_draft import generate_reply_draft
 from backend.app.classifier import classify_ticket
 from backend.app.config import settings
 from backend.app.database import Base, engine, get_db
@@ -23,24 +25,31 @@ from backend.app.routing import (
 )
 from backend.app.schemas import (
     CorrectionOut,
+    DraftReplyResponse,
     EmailImportItem,
     HealthResponse,
     ImportEnvelope,
     ImportTicketsResponse,
     LoginRequest,
+    MisclassifiedPair,
     PublicTicketCreate,
     PublicTicketResponse,
     QueueOut,
+    QueueSlaMetric,
     QueueSummary,
+    ReportsSummaryOut,
     RoutingRuleCreate,
     RoutingRuleOut,
     RoutingRuleUpdate,
     RoutingTestRequest,
     RoutingTestResponse,
+    TicketAssignRequest,
     TicketDetailOut,
     TicketListResponse,
     TicketOut,
+    TicketReplyRequest,
     TicketRerouteRequest,
+    TicketStatusUpdateRequest,
     TokenResponse,
     UserOut,
 )
@@ -56,10 +65,30 @@ limiter = Limiter(key_func=get_remote_address)
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+def _ensure_day3_columns() -> None:
+    """Safely add Day 3 columns to existing SQLite databases if missing."""
+    inspector = inspect(engine)
+    if "tickets" not in inspector.get_table_names():
+        return
+    existing_cols = {col["name"] for col in inspector.get_columns("tickets")}
+    stmts: list[str] = []
+    if "assigned_agent_id" not in existing_cols:
+        stmts.append("ALTER TABLE tickets ADD COLUMN assigned_agent_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
+    if "first_responded_at" not in existing_cols:
+        stmts.append("ALTER TABLE tickets ADD COLUMN first_responded_at DATETIME")
+    if "resolved_at" not in existing_cols:
+        stmts.append("ALTER TABLE tickets ADD COLUMN resolved_at DATETIME")
+    if stmts:
+        with engine.begin() as conn:
+            for sql in stmts:
+                conn.execute(text(sql))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     if settings.auto_create_tables:
         Base.metadata.create_all(bind=engine)
+        _ensure_day3_columns()
     yield
 
 
@@ -85,11 +114,33 @@ app.add_middleware(
 )
 
 
-def _serialize_ticket(ticket: Ticket, messages: Optional[list[Message]] = None) -> TicketOut:
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _compute_sla_metrics(
+    ticket: Ticket,
+    now: Optional[datetime] = None,
+) -> tuple[int, bool]:
+    due = _ensure_utc(ticket.sla_due_at)
+    if ticket.status in {"resolved", "closed"} and ticket.resolved_at is not None:
+        ref_time = _ensure_utc(ticket.resolved_at)
+    else:
+        ref_time = now or datetime.now(timezone.utc)
+    remaining = int((due - ref_time).total_seconds())
+    return remaining, remaining < 0
+
+
+def _serialize_ticket(
+    ticket: Ticket,
+    messages: Optional[list[Message]] = None,
+    now: Optional[datetime] = None,
+) -> TicketOut:
     msgs = messages if messages is not None else ticket.messages
     customer_msg = next((m for m in msgs if m.sender_type == "customer"), None)
     raw_preview = customer_msg.body if customer_msg else (msgs[0].body if msgs else "")
     preview = raw_preview[:160] + ("..." if len(raw_preview) > 160 else "")
+    sla_remaining_seconds, sla_breached = _compute_sla_metrics(ticket, now=now)
     return TicketOut(
         id=ticket.id,
         ticket_number=ticket.ticket_number,
@@ -108,7 +159,17 @@ def _serialize_ticket(ticket: Ticket, messages: Optional[list[Message]] = None) 
             name=ticket.queue.name,
             sla_minutes=ticket.queue.sla_minutes,
         ),
+        assigned_agent_id=ticket.assigned_agent_id,
+        assigned_agent=(
+            UserOut.model_validate(ticket.assigned_agent)
+            if ticket.assigned_agent is not None
+            else None
+        ),
         sla_due_at=ticket.sla_due_at,
+        sla_remaining_seconds=sla_remaining_seconds,
+        sla_breached=sla_breached,
+        first_responded_at=ticket.first_responded_at,
+        resolved_at=ticket.resolved_at,
         created_at=ticket.created_at,
         message_count=len(msgs),
         preview=preview,
@@ -314,7 +375,11 @@ def list_tickets(
     db: Session = Depends(get_db),
 ) -> TicketListResponse:
     """Query tickets with queue, language, status, urgency, category, and search filters."""
-    stmt = select(Ticket).options(joinedload(Ticket.queue), joinedload(Ticket.messages))
+    stmt = select(Ticket).options(
+        joinedload(Ticket.queue),
+        joinedload(Ticket.messages),
+        joinedload(Ticket.assigned_agent),
+    )
     count_stmt = select(func.count(Ticket.id))
 
     if queue and queue.lower() != "all":
@@ -392,13 +457,12 @@ def list_tickets(
     )
 
 
-@app.get("/api/tickets/{ticket_ref}", response_model=TicketDetailOut, tags=["tickets"])
-def get_ticket_detail(ticket_ref: str, db: Session = Depends(get_db)) -> TicketDetailOut:
-    """Fetch a single ticket with its message thread and reroute audit history."""
+def _get_ticket_or_404(db: Session, ticket_ref: str) -> Ticket:
     stmt = select(Ticket).options(
         joinedload(Ticket.queue),
         joinedload(Ticket.messages),
         joinedload(Ticket.corrections).joinedload(Correction.agent),
+        joinedload(Ticket.assigned_agent),
     )
     if ticket_ref.isdigit():
         stmt = stmt.where(Ticket.id == int(ticket_ref))
@@ -411,12 +475,315 @@ def get_ticket_detail(ticket_ref: str, db: Session = Depends(get_db)) -> TicketD
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Ticket '{ticket_ref}' not found.",
         )
+    return ticket
 
+
+def _serialize_ticket_detail(db: Session, ticket: Ticket) -> TicketDetailOut:
     base = _serialize_ticket(ticket)
     return TicketDetailOut(
         **base.model_dump(),
         messages=sorted(ticket.messages, key=lambda m: (m.created_at, m.id)),
         corrections=_serialize_corrections(db, ticket.corrections),
+    )
+
+
+@app.get("/api/agents", response_model=list[UserOut], tags=["auth"])
+def list_agents(
+    _current_user: User = Depends(_require_agent_or_admin),
+    db: Session = Depends(get_db),
+) -> list[UserOut]:
+    """List all active agent and admin accounts for ticket assignment."""
+    users = db.scalars(select(User).order_by(User.role.asc(), User.full_name.asc())).all()
+    return [UserOut.model_validate(u) for u in users]
+
+
+@app.get("/api/tickets/{ticket_ref}", response_model=TicketDetailOut, tags=["tickets"])
+def get_ticket_detail(ticket_ref: str, db: Session = Depends(get_db)) -> TicketDetailOut:
+    """Fetch a single ticket with its message thread and reroute audit history."""
+    ticket = _get_ticket_or_404(db, ticket_ref)
+    return _serialize_ticket_detail(db, ticket)
+
+
+@app.post(
+    "/api/tickets/{ticket_ref}/assign",
+    response_model=TicketDetailOut,
+    tags=["tickets"],
+)
+def assign_ticket(
+    ticket_ref: str,
+    payload: TicketAssignRequest,
+    current_user: User = Depends(_require_agent_or_admin),
+    db: Session = Depends(get_db),
+) -> TicketDetailOut:
+    """Assign a ticket to the current user or another agent/admin and log an audit note."""
+    ticket = _get_ticket_or_404(db, ticket_ref)
+    if payload.agent_id is not None:
+        target_user = db.get(User, payload.agent_id)
+        if target_user is None or target_user.role not in {"agent", "admin"}:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Agent id {payload.agent_id} not found.",
+            )
+    else:
+        target_user = current_user
+
+    now = datetime.now(timezone.utc)
+    ticket.assigned_agent_id = target_user.id
+    audit_msg = Message(
+        ticket_id=ticket.id,
+        sender_type="system",
+        is_internal_note=True,
+        body=(
+            f"Assigned to {target_user.full_name} ({target_user.email}) "
+            f"by {current_user.full_name}."
+        ),
+        drafted_by_ai=False,
+        created_at=now,
+    )
+    db.add(audit_msg)
+    db.commit()
+    db.expire_all()
+    return _serialize_ticket_detail(db, _get_ticket_or_404(db, str(ticket.id)))
+
+
+@app.post(
+    "/api/tickets/{ticket_ref}/reply",
+    response_model=TicketDetailOut,
+    tags=["tickets"],
+)
+def reply_to_ticket(
+    ticket_ref: str,
+    payload: TicketReplyRequest,
+    current_user: User = Depends(_require_agent_or_admin),
+    db: Session = Depends(get_db),
+) -> TicketDetailOut:
+    """Send a public agent reply or save an internal note."""
+    ticket = _get_ticket_or_404(db, ticket_ref)
+    body = payload.body.strip()
+    if not body:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Reply body cannot be empty.",
+        )
+
+    now = datetime.now(timezone.utc)
+    msg = Message(
+        ticket_id=ticket.id,
+        sender_type="agent",
+        is_internal_note=payload.is_internal_note,
+        body=body,
+        drafted_by_ai=payload.drafted_by_ai,
+        created_at=now,
+    )
+    db.add(msg)
+
+    if not payload.is_internal_note and ticket.first_responded_at is None:
+        ticket.first_responded_at = now
+
+    if ticket.assigned_agent_id is None:
+        ticket.assigned_agent_id = current_user.id
+
+    db.commit()
+    db.expire_all()
+    return _serialize_ticket_detail(db, _get_ticket_or_404(db, str(ticket.id)))
+
+
+@app.patch(
+    "/api/tickets/{ticket_ref}/status",
+    response_model=TicketDetailOut,
+    tags=["tickets"],
+)
+def update_ticket_status(
+    ticket_ref: str,
+    payload: TicketStatusUpdateRequest,
+    current_user: User = Depends(_require_agent_or_admin),
+    db: Session = Depends(get_db),
+) -> TicketDetailOut:
+    """Transition ticket lifecycle status and log an audit note."""
+    ticket = _get_ticket_or_404(db, ticket_ref)
+    old_status = ticket.status
+    new_status = payload.status
+    if old_status == new_status:
+        return _serialize_ticket_detail(db, ticket)
+
+    now = datetime.now(timezone.utc)
+    ticket.status = new_status
+    if new_status in {"resolved", "closed"}:
+        if ticket.resolved_at is None:
+            ticket.resolved_at = now
+    else:
+        ticket.resolved_at = None
+
+    audit_msg = Message(
+        ticket_id=ticket.id,
+        sender_type="system",
+        is_internal_note=True,
+        body=(
+            f"Status changed from '{old_status}' to '{new_status}' "
+            f"by {current_user.full_name} ({current_user.role})."
+        ),
+        drafted_by_ai=False,
+        created_at=now,
+    )
+    db.add(audit_msg)
+    db.commit()
+    db.expire_all()
+    return _serialize_ticket_detail(db, _get_ticket_or_404(db, str(ticket.id)))
+
+
+@app.post(
+    "/api/tickets/{ticket_ref}/draft-reply",
+    response_model=DraftReplyResponse,
+    tags=["tickets"],
+)
+def draft_ticket_reply(
+    ticket_ref: str,
+    current_user: User = Depends(_require_agent_or_admin),
+    db: Session = Depends(get_db),
+) -> DraftReplyResponse:
+    """Generate a multilingual AI reply draft in the customer's detected language & script."""
+    ticket = _get_ticket_or_404(db, ticket_ref)
+    customer_msg = next(
+        (m for m in sorted(ticket.messages, key=lambda m: (m.created_at, m.id)) if m.sender_type == "customer"),
+        None,
+    )
+    customer_body = customer_msg.body if customer_msg else ticket.subject
+    draft, source = generate_reply_draft(
+        ticket=ticket,
+        customer_body=customer_body,
+        agent_name=current_user.full_name,
+    )
+    return DraftReplyResponse(
+        draft=draft,
+        language=ticket.language,
+        script=ticket.script,
+        source=source,
+    )
+
+
+@app.get("/api/reports/summary", response_model=ReportsSummaryOut, tags=["reports"])
+def get_reports_summary(
+    _current_user: User = Depends(_require_agent_or_admin),
+    db: Session = Depends(get_db),
+) -> ReportsSummaryOut:
+    """Return aggregated ticket, SLA compliance, response-time, and reroute analytics."""
+    ensure_default_queues(db)
+    tickets = db.scalars(select(Ticket).options(joinedload(Ticket.queue))).unique().all()
+    now = datetime.now(timezone.utc)
+
+    counts_by_queue: Counter[str] = Counter()
+    counts_by_language: Counter[str] = Counter()
+    counts_by_urgency: Counter[str] = Counter()
+    counts_by_status: Counter[str] = Counter()
+
+    queue_totals: Counter[str] = Counter()
+    queue_breached: Counter[str] = Counter()
+
+    first_response_mins: list[float] = []
+    resolution_mins: list[float] = []
+    total_breached = 0
+
+    for t in tickets:
+        q_name = t.queue.name
+        counts_by_queue[q_name] += 1
+        counts_by_language[t.language] += 1
+        counts_by_urgency[t.urgency] += 1
+        counts_by_status[t.status] += 1
+
+        queue_totals[q_name] += 1
+        _, breached = _compute_sla_metrics(t, now=now)
+        if breached:
+            total_breached += 1
+            queue_breached[q_name] += 1
+
+        created = _ensure_utc(t.created_at)
+        if t.first_responded_at is not None:
+            fr = _ensure_utc(t.first_responded_at)
+            diff_min = max(0.0, (fr - created).total_seconds() / 60.0)
+            first_response_mins.append(diff_min)
+        if t.resolved_at is not None:
+            res = _ensure_utc(t.resolved_at)
+            diff_min = max(0.0, (res - created).total_seconds() / 60.0)
+            resolution_mins.append(diff_min)
+
+    total_tickets = len(tickets)
+    within_sla_total = total_tickets - total_breached
+    sla_compliance_rate = (
+        round((within_sla_total / total_tickets) * 100.0, 2) if total_tickets > 0 else 100.0
+    )
+
+    sla_by_queue: list[QueueSlaMetric] = []
+    for q_name in QUEUE_DISPLAY_ORDER:
+        q_total = queue_totals.get(q_name, 0)
+        q_breached = queue_breached.get(q_name, 0)
+        q_within = q_total - q_breached
+        q_rate = round((q_within / q_total) * 100.0, 2) if q_total > 0 else 100.0
+        sla_by_queue.append(
+            QueueSlaMetric(
+                queue=q_name,
+                total=q_total,
+                within_sla=q_within,
+                breached=q_breached,
+                compliance_rate=q_rate,
+            )
+        )
+
+    avg_fr = (
+        round(sum(first_response_mins) / len(first_response_mins), 2)
+        if first_response_mins
+        else None
+    )
+    avg_res = (
+        round(sum(resolution_mins) / len(resolution_mins), 2)
+        if resolution_mins
+        else None
+    )
+
+    all_corrections = (
+        db.scalars(
+            select(Correction)
+            .options(joinedload(Correction.agent), joinedload(Correction.ticket))
+            .order_by(Correction.created_at.desc(), Correction.id.desc())
+        )
+        .unique()
+        .all()
+    )
+    recent_corrections = _serialize_corrections(db, all_corrections[:10])[::-1]
+
+    queues_by_id = {q.id: q.name for q in db.scalars(select(Queue)).all()}
+    pair_counts: Counter[tuple[str, Optional[str], Optional[str], Optional[str], Optional[str]]] = Counter()
+    for corr in all_corrections:
+        lang = corr.ticket.language if corr.ticket else "unknown"
+        old_q = queues_by_id.get(corr.old_queue_id) if corr.old_queue_id else None
+        new_q = queues_by_id.get(corr.new_queue_id) if corr.new_queue_id else None
+        pair_counts[(lang, corr.old_category, corr.new_category, old_q, new_q)] += 1
+
+    top_pairs = [
+        MisclassifiedPair(
+            language=lang,
+            old_category=old_c,
+            new_category=new_c,
+            old_queue=old_q,
+            new_queue=new_q,
+            count=cnt,
+        )
+        for (lang, old_c, new_c, old_q, new_q), cnt in pair_counts.most_common(10)
+    ]
+
+    return ReportsSummaryOut(
+        total_tickets=total_tickets,
+        counts_by_queue=dict(counts_by_queue),
+        counts_by_language=dict(counts_by_language),
+        counts_by_urgency=dict(counts_by_urgency),
+        counts_by_status=dict(counts_by_status),
+        sla_compliance_rate=sla_compliance_rate,
+        total_breached=total_breached,
+        sla_by_queue=sla_by_queue,
+        avg_first_response_minutes=avg_fr,
+        avg_resolution_minutes=avg_res,
+        total_corrections=len(all_corrections),
+        recent_corrections=recent_corrections,
+        top_misclassified_pairs=top_pairs,
     )
 
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Inbox,
@@ -8,6 +8,7 @@ import {
   Layers,
   Clock,
   Globe2,
+  UserCheck,
 } from "lucide-react";
 import { fetchQueues, fetchTickets, TicketItem } from "../api";
 import {
@@ -17,6 +18,7 @@ import {
   URGENCY_META,
   formatShortDateTime,
   formatSlaMinutes,
+  getSlaBadge,
 } from "../lib/format";
 
 interface QueueInboxViewProps {
@@ -33,6 +35,12 @@ export function QueueInboxView({ onSelectTicket }: QueueInboxViewProps) {
   const [selectedStatus, setSelectedStatus] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [groupMode, setGroupMode] = useState<GroupMode>("flat");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const queuesQuery = useQuery({
     queryKey: ["queues"],
@@ -365,6 +373,13 @@ export function QueueInboxView({ onSelectTicket }: QueueInboxViewProps) {
                       const isCriticalSecurity =
                         ticket.urgency === "urgent" &&
                         ticket.queue.name === "security";
+                      const slaBadge = getSlaBadge(
+                        ticket.sla_due_at,
+                        ticket.status,
+                        ticket.queue.sla_minutes,
+                        nowMs,
+                        ticket.resolved_at
+                      );
                       return (
                         <button
                           key={ticket.ticket_number}
@@ -426,11 +441,23 @@ export function QueueInboxView({ onSelectTicket }: QueueInboxViewProps) {
                               <span className="capitalize">
                                 {ticket.script} script
                               </span>
+                              {ticket.assigned_agent && (
+                                <span className="inline-flex items-center gap-1 text-indigo-700 font-medium">
+                                  <UserCheck className="h-3 w-3" />
+                                  {ticket.assigned_agent.full_name}
+                                </span>
+                              )}
                             </div>
                           </div>
 
                           <div className="flex shrink-0 items-center gap-3 sm:flex-col sm:items-end sm:gap-1.5">
                             <div className="flex items-center gap-2">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${slaBadge.badgeClass}`}
+                              >
+                                <Clock className="h-2.5 w-2.5" />
+                                {slaBadge.label}
+                              </span>
                               <span className="font-mono text-[11px] text-slate-500">
                                 {Math.round(ticket.confidence * 100)}%
                               </span>
