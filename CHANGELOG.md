@@ -2,6 +2,28 @@
 
 All notable changes to Cehpoint Multilingual Helpdesk will be documented in this file.
 
+## [0.4.0] - 2026-12-26 (Day 4: Deployment Config, Production Polish & Docs)
+
+### Added
+- Root `Dockerfile` (Python 3.12-slim) and `render.yaml` Blueprint for deploying both the FastAPI backend and React static frontend on Render.
+- Pinned core Python dependencies in `backend/requirements.txt`.
+- Support for `JWT_SECRET` (alias for `JWT_SECRET_KEY`) in `backend/app/config.py` and `VITE_API_URL` in `frontend/src/api.ts`.
+- Comprehensive `README.md` with architecture, local Windows/Linux setup, demo credentials, Render deployment guide, and test suite summary.
+
+### Fixed
+- `ReportsView.tsx`: empty queues with 0 tickets now display `0 tickets · —` with an empty bar instead of a full green `100.0%` SLA bar.
+- Updated `.env.example` and `.gitignore` for production hygiene.
+
+## [0.3.0] - 2026-12-25 (Day 3: Agent Workspace, SLA Timers, AI Drafts & Reports)
+
+### Added
+- Live SLA deadline metrics (`sla_due_at`, `sla_remaining_seconds`, `sla_breached`) on ticket list and detail responses.
+- Agent lifecycle endpoints (`GET /api/agents`, `POST /api/tickets/{ticket_ref}/assign`, `POST /api/tickets/{ticket_ref}/reply`, `PATCH /api/tickets/{ticket_ref}/status`) with `first_responded_at` and `resolved_at` tracking.
+- Multilingual AI reply draft service (`backend/app/ai_draft.py` + `POST /api/tickets/{ticket_ref}/draft-reply`) supporting English, Hindi (Devanagari), Hinglish, Bangla (Bengali), and Banglish with deterministic offline templates and optional Gemini API integration.
+- Analytics endpoint (`GET /api/reports/summary`) and `ReportsView.tsx` dashboard.
+- Upgraded `TicketDrawer.tsx` into a full Agent Workspace with live SLA badges, assignee/status controls, Public Reply vs. Internal Note composer, and Draft AI Reply button.
+- Day 3 pytest suite (`tests/test_day3.py`) covering SLA flags, agent actions, all 5 multilingual AI draft languages/scripts, reporting metrics, and auth enforcement.
+
 ## [0.2.0] - 2026-12-21 (Day 2: Classification, Routing Rules, Triage & Agent Corrections)
 
 ### Added

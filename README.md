@@ -1,169 +1,147 @@
 # Cehpoint Multilingual Helpdesk
 
-A clean, installable full-stack support helpdesk built for **English**, **Hindi (Devanagari)**, **Hinglish (romanised)**, **Bangla (Bengali script)**, and **Banglish (romanised)** tickets.
+A production-ready, multilingual customer support helpdesk and intelligent ticket routing platform built with **FastAPI**, **SQLAlchemy 2.0**, **React**, **TypeScript**, and **Tailwind CSS**.
 
-Day 1 delivers the core data model, deterministic 600-ticket multilingual dataset, idempotent seed pipeline, thin-slice FastAPI backend with script/language auto-detection and queue routing, React + Vite + Tailwind CSS + TanStack Query frontend, Docker Compose packaging, and automated pytest coverage.
-
----
-
-## Project Structure
-
-```text
-cehpoint-helpdesk/
-├── backend/
-│   ├── app/
-│   │   ├── classifier.py     # Script/language detection + category/urgency scorer
-│   │   ├── config.py         # Pydantic v2 settings from env / .env
-│   │   ├── database.py       # SQLAlchemy 2.0 engine (SQLite default, Postgres-ready)
-│   │   ├── main.py           # FastAPI endpoints, CORS, slowapi rate limiting
-│   │   ├── models.py         # User, Queue, RoutingRule, Ticket, Message, Correction
-│   │   ├── routing.py        # Rule-based queue router, SLA calc, ticket numbering
-│   │   ├── schemas.py        # Pydantic v2 request/response schemas
-│   │   └── security.py       # passlib password hashing & python-jose JWT helpers
-│   ├── Dockerfile
-│   ├── requirements.txt
-│   └── seed.py               # Generates data/tickets_600.json & seeds DB idempotently
-├── data/
-│   └── tickets_600.json      # 600 balanced synthetic multilingual tickets
-├── frontend/
-│   ├── src/
-│   │   ├── components/
-│   │   │   ├── ImportModal.tsx
-│   │   │   ├── PublicSubmitView.tsx
-│   │   │   ├── QueueInboxView.tsx
-│   │   │   └── TicketDrawer.tsx
-│   │   ├── lib/format.ts
-│   │   ├── api.ts
-│   │   ├── App.tsx
-│   │   └── main.tsx
-│   ├── Dockerfile
-│   ├── nginx.conf
-│   ├── package.json
-│   └── vite.config.ts
-├── tests/
-│   └── test_day1.py          # Pytest suite for API, routing, import & seed integrity
-├── .env.example
-├── CHANGELOG.md
-├── docker-compose.yml
-└── README.md
-```
+Designed to handle customer support across **English**, **Hindi (Devanagari)**, **Hinglish (romanised)**, **Bangla (Bengali script)**, and **Banglish (romanised)** with deterministic offline classification, SLA-backed queue routing, an Agent Workspace, multilingual AI reply drafts, and live analytics.
 
 ---
 
-## Quick Start (Docker Compose)
+## Key Features
 
-```bash
-cp .env.example .env
-docker compose up --build
-```
-
-- **Frontend UI:** http://localhost:3000
-- **Backend API & Docs:** http://localhost:8000/docs
-- **Health Check:** http://localhost:8000/health
-
-The backend container automatically runs `python -m backend.seed` idempotently before starting Uvicorn, so the 6 queues, routing rules, sample accounts, and 600 tickets are ready on first boot without duplicating records on restarts.
+- **Multilingual Language & Script Detection (Offline-First)**:
+  - Accurately classifies **English**, **Hindi (Devanagari)**, **Hinglish (Latin)**, **Bangla (Bengali)**, and **Banglish (Latin)**, including mixed-script inputs (e.g. English subject + Bangla/Hindi body).
+  - Achieves **>=95% language detection accuracy** across the 600-ticket benchmark dataset (`backend/evaluate.py`).
+- **Hybrid Routing Rules & Triage**:
+  - Priority-ordered keyword and category rules with `min_confidence` thresholds.
+  - Deterministic **urgent security escalation** for ransomware, hacked accounts, phishing, and data breaches.
+  - Low-confidence tickets automatically route to the **Triage** queue (`1h` SLA).
+  - Admin-only Routing Rules CRUD + live routing simulator (`POST /api/rules/test`).
+- **Agent Workspace & Ticket Lifecycle**:
+  - Assign tickets to yourself or another agent (`POST /api/tickets/{ref}/assign`).
+  - Transition lifecycle status (`open` -> `in_progress` -> `pending` -> `resolved` -> `closed`) with automatic `resolved_at` and system audit notes.
+  - Send **Public Replies** (tracks `first_responded_at` SLA) or **Internal Notes**.
+  - Reroute tickets with full `Correction` audit history (`POST /api/tickets/{ref}/reroute`).
+- **Live SLA Timers**:
+  - Queue SLA targets: **Security (30m)**, **Triage (1h)**, **Technical (2h)**, **Account (3h)**, **Billing (4h)**, **Other (8h)**, tightened automatically for urgent/high tickets.
+  - Live countdown badges (`on-track` green, `due-soon` amber, `breached` red) in the Queue Inbox and Ticket Workspace.
+- **Multilingual AI Reply Drafts (Offline-Safe + Optional Gemini)**:
+  - `POST /api/tickets/{ref}/draft-reply` generates polite, context-aware replies **strictly in the customer's detected language & script**, including immediate containment steps for ransomware/security incidents.
+  - Works 100% offline using deterministic templates by default; optionally uses Google Gemini (`GEMINI_API_KEY`) when configured.
+- **Reports & Analytics Dashboard**:
+  - Aggregated counts by queue, language, urgency, and status; overall & per-queue SLA compliance; average first-response & resolution times; and top misclassified language/category pairs.
 
 ---
 
-## Local Development Setup
+## Demo Credentials
 
-### 1. Backend
+The idempotent database seeder (`python -m backend.seed`) creates 600 multilingual tickets, 6 queues, 16 routing rules, and the following accounts:
 
-```bash
+| Role  | Email                  | Password             | Name             |
+|-------|------------------------|----------------------|------------------|
+| Admin | `admin@cehpoint.in`    | `CehpointAdmin#2026` | Rohan Mukherjee  |
+| Agent | `agent.en@cehpoint.in` | `AgentPass#2026`     | Priya Nair       |
+| Agent | `agent.hi@cehpoint.in` | `AgentPass#2026`     | Ankit Verma      |
+| Agent | `agent.bn@cehpoint.in` | `AgentPass#2026`     | Subhankar Sen    |
+
+---
+
+## Local Setup
+
+### Prerequisites
+- Python 3.11+ (tested on Python 3.12 / 3.14)
+- Node.js 18+ and `npm`
+
+### 1. Windows (PowerShell)
+
+```powershell
+# Clone & enter repository
+cd D:\Projects\cehpoint-helpdesk
+
+# Create virtual environment & install backend dependencies
 python -m venv .venv
-# Windows PowerShell:
-.venv\Scripts\Activate.ps1
-# Linux / macOS:
-# source .venv/bin/activate
+.\.venv\Scripts\pip.exe install -r backend\requirements.txt
 
-pip install -r backend/requirements.txt
-cp .env.example .env
+# Copy environment template (optional for local SQLite dev)
+Copy-Item .env.example .env
 
-# Generate data/tickets_600.json and seed SQLite idempotently
-python -m backend.seed
+# Seed 600 multilingual tickets, queues, rules & demo users
+.\.venv\Scripts\python.exe -m backend.seed
 
-# Start FastAPI server
-uvicorn backend.app.main:app --reload --port 8000
+# Start FastAPI backend (port 8000)
+.\.venv\Scripts\uvicorn.exe backend.app.main:app --reload --port 8000
 ```
 
-### 2. Frontend
+In a second PowerShell terminal:
 
-```bash
-cd frontend
+```powershell
+cd D:\Projects\cehpoint-helpdesk\frontend
 npm install
 npm run dev
 ```
 
-Open http://localhost:5173 — Vite automatically proxies `/api` and `/health` to `http://127.0.0.1:8000`.
+Open `http://localhost:5173` in your browser (Vite proxies `/api` and `/health` to `http://127.0.0.1:8000`).
 
-### 3. Run Tests
+### 2. Linux / macOS (bash/zsh)
 
 ```bash
-pytest -v
+# Create virtual environment & install backend dependencies
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r backend/requirements.txt
+
+# Copy environment template
+cp .env.example .env
+
+# Seed database & start FastAPI backend
+python -m backend.seed
+uvicorn backend.app.main:app --reload --port 8000
+```
+
+In a second terminal:
+
+```bash
+npm --prefix frontend install
+npm --prefix frontend run dev
 ```
 
 ---
 
-## Sample Seeded Accounts
+## Deployment on Render
 
-All passwords are stored using `passlib` (`pbkdf2_sha256`).
+This repository includes a Render Blueprint (`render.yaml`) and root `Dockerfile`:
 
-| Email | Password | Role | Name |
-| --- | --- | --- | --- |
-| `admin@cehpoint.in` | `CehpointAdmin#2026` | `admin` | Rohan Mukherjee |
-| `agent.en@cehpoint.in` | `AgentPass#2026` | `agent` | Priya Nair |
-| `agent.hi@cehpoint.in` | `AgentPass#2026` | `agent` | Ankit Verma |
-| `agent.bn@cehpoint.in` | `AgentPass#2026` | `agent` | Subhankar Sen |
+1. Push the repository to GitHub/GitLab.
+2. In the **Render Dashboard**, click **New + -> Blueprint** and select this repository.
+3. Render will provision two services from `render.yaml`:
+   - **`cehpoint-helpdesk-api`** (Python Web Service): runs `python -m backend.seed && uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT`, with health check at `/health` and auto-generated `JWT_SECRET`.
+   - **`cehpoint-helpdesk-web`** (Static Site): builds `frontend/dist` with `VITE_API_URL` pointing to the backend URL and SPA rewrite `/* -> /index.html`.
+4. Update `CORS_ORIGINS` on the backend service if you use a custom domain, and optionally add `GEMINI_API_KEY` to enable live Gemini reply drafting.
 
-Test login via `POST /api/auth/login` with JSON `{ "email": "...", "password": "..." }`.
+### Environment Variables
 
----
+See `.env.example` for all supported variables:
 
-## Default Queues & SLAs
-
-| Queue | SLA Target | Purpose |
-| --- | --- | --- |
-| `security` | 30 min | Ransomware, hacked accounts, phishing, data breaches |
-| `triage` | 60 min | Low-confidence or ambiguous tickets pending manual review |
-| `technical` | 120 min | API errors, outages, uploads, crashes, integrations |
-| `account` | 180 min | Login, OTP/MFA, password resets, lockouts, KYC |
-| `billing` | 240 min | Invoices, double charges, refunds, GST, subscriptions |
-| `other` | 480 min | Demos, partnerships, feedback, docs, general inquiries |
-
-Urgent tickets tighten `sla_due_at` to at most 30 minutes from creation regardless of queue default.
+- `DATABASE_URL` — SQLite (`sqlite:///./data/helpdesk.db`) or PostgreSQL (`postgresql+psycopg://...`)
+- `JWT_SECRET` (or `JWT_SECRET_KEY`) — Secret key for signing JWT tokens
+- `CORS_ORIGINS` — Comma-separated allowed origins for CORS
+- `GEMINI_API_KEY` — Optional Gemini API key for AI reply drafts (offline templates used when unset)
+- `GEMINI_MODEL` — Gemini model ID (default: `gemini-2.5-flash`)
+- `VITE_API_URL` — Backend API base URL for production frontend builds
 
 ---
 
-## Day 1 API Endpoints
+## Test Suite
 
-| Method | Path | Description |
-| --- | --- | --- |
-| `GET` | `/health` | Service status, database ping, and live ticket count |
-| `POST` | `/api/tickets/public` | Rate-limited public intake (`slowapi`); auto-detects script/language, generates `TKT-YYYY-XXXX`, routes to queue |
-| `POST` | `/api/tickets/import` | Email-style JSON import (single object, array, or `{"tickets": [...]}`), idempotent by `ticket_number` |
-| `GET` | `/api/tickets` | Query tickets with `queue`, `language`, `status`, `urgency`, `category`, and `q` filters |
-| `GET` | `/api/tickets/{ticket_ref}` | Ticket detail and message thread by numeric ID or `ticket_number` |
-| `GET` | `/api/queues` | Queues with SLA minutes, total ticket count, and urgent count |
-| `POST` | `/api/auth/login` | Authenticate seeded admin/agent and receive JWT bearer token |
-| `GET` | `/api/auth/me` | Inspect currently authenticated user |
+Run the full automated test suite and frontend production build:
 
----
+```powershell
+# Backend pytest suite (28/28 tests passing)
+.\.venv\Scripts\pytest.exe -v
 
-## 600-Ticket Dataset Breakdown (`data/tickets_600.json`)
-
-- **Total:** 600 labelled tickets (deterministic seed `42`)
-- **By Language (120 each):** `english`, `hindi` (Devanagari), `hinglish` (romanised), `bangla` (Bengali script), `banglish` (romanised)
-- **By Category (120 each):** `billing`, `technical`, `security incident`, `account`, `other`
-- **By Urgency (150 each):** `low`, `medium`, `high`, `urgent`
-- **Exact grid:** 6 tickets per `(language, category, urgency)` cell
-- **Urgent Security Coverage:** Every language includes explicit **ransomware** (2) and **hacked-account** (2) plus phishing/data-breach (2) tickets marked `urgent`, `security incident`, and routed to `security`.
-
----
-
-## PostgreSQL Compatibility
-
-To switch from SQLite to PostgreSQL without code changes, set:
-
-```bash
-DATABASE_URL=postgresql+psycopg://user:password@host:5432/helpdesk
+# Frontend TypeScript check & Vite production build
+npm --prefix frontend run build
 ```
+
+- `tests/test_day1.py` (12 tests): Health check, 6 queues, multilingual public intake, rate limiting, JSON bulk import & deduplication, filters, 600-ticket seed integrity, JWT login.
+- `tests/test_day2.py` (7 tests): Offline language detection >=95%, mixed-script regression, ransomware/hacked escalation, low-confidence triage routing, admin-only rules CRUD & RBAC, reroute audit trail.
+- `tests/test_day3.py` (9 tests): SLA calculation & breach flags, agent assign/status/public-reply/internal-note lifecycle, multilingual AI draft reply across all 5 languages/scripts, `/api/reports/summary` aggregation, and 401 auth enforcement.

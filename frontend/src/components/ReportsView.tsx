@@ -191,21 +191,31 @@ export function ReportsView({ onOpenLogin }: ReportsViewProps) {
                       {meta?.label || row.queue}
                     </span>
                     <span className="font-mono text-slate-600">
-                      {row.within_sla}/{row.total} within SLA ·{" "}
-                      <span className="text-red-600">{row.breached} breached</span>{" "}
-                      ({row.compliance_rate.toFixed(1)}%)
+                      {row.total === 0 ? (
+                        "0 tickets · —"
+                      ) : (
+                        <>
+                          {row.within_sla}/{row.total} within SLA ·{" "}
+                          <span className="text-red-600">{row.breached} breached</span>{" "}
+                          ({row.compliance_rate.toFixed(1)}%)
+                        </>
+                      )}
                     </span>
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
                     <div
                       className={`h-full rounded-full ${
-                        row.compliance_rate >= 90
-                          ? "bg-emerald-500"
-                          : row.compliance_rate >= 70
-                            ? "bg-amber-500"
-                            : "bg-red-500"
+                        row.total === 0
+                          ? "bg-slate-200"
+                          : row.compliance_rate >= 90
+                            ? "bg-emerald-500"
+                            : row.compliance_rate >= 70
+                              ? "bg-amber-500"
+                              : "bg-red-500"
                       }`}
-                      style={{ width: `${row.compliance_rate}%` }}
+                      style={{
+                        width: `${row.total === 0 ? 0 : row.compliance_rate}%`,
+                      }}
                     />
                   </div>
                 </div>

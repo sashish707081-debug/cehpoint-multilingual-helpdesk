@@ -212,7 +212,11 @@ export interface RoutingTestResponse {
   matched_keywords: string[];
 }
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+const API_BASE = (
+  import.meta.env.VITE_API_URL ||
+  import.meta.env.VITE_API_BASE_URL ||
+  ""
+).replace(/\/$/, "");
 const TOKEN_STORAGE_KEY = "cehpoint_helpdesk_token";
 
 export function getStoredToken(): string | null {

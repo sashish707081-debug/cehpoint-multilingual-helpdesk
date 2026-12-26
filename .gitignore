@@ -7,11 +7,15 @@ venv/
 
 # Environment & local DB
 .env
+*.db
+*.db-shm
+*.db-wal
 data/*.db
 data/*.db-shm
 data/*.db-wal
 
 # Node / Vite
+node_modules/
 frontend/node_modules/
 frontend/dist/
 *.tsbuildinfo
