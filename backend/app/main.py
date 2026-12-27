@@ -292,7 +292,7 @@ def _resolve_target_queue(
     )
 
 
-@app.get("/health", response_model=HealthResponse, tags=["system"])
+@app.get("/api/health", response_model=HealthResponse, tags=["system"])
 def health_check(db: Session = Depends(get_db)) -> HealthResponse:
     """Verify API and database connectivity."""
     db.execute(text("SELECT 1"))
