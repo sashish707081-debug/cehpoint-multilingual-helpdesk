@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import urllib.error
 import urllib.request
 from typing import Literal, Optional
 
 from backend.app.config import settings
 from backend.app.models import Ticket
+
+logger = logging.getLogger("cehpoint.ai_draft")
 
 DraftSource = Literal["offline_template", "gemini"]
 
@@ -368,9 +371,11 @@ def _try_gemini_draft(
     customer_body: str,
     agent_name: str,
 ) -> Optional[str]:
-    api_key = (settings.gemini_api_key or "").strip()
+    api_key = (settings.gemini_api_key or "").strip().strip('"').strip("'")
     if not api_key:
         return None
+
+    model = (settings.gemini_model or "").strip().strip('"').strip("'") or "gemini-flash-latest"
 
     lang_instructions = {
         "english": "English in Latin script",
@@ -400,12 +405,12 @@ def _try_gemini_draft(
 
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{settings.gemini_model}:generateContent?key={api_key}"
+        f"{model}:generateContent?key={api_key}"
     )
     payload = json.dumps(
         {
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 500},
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 1024},
         }
     ).encode("utf-8")
 
@@ -416,15 +421,65 @@ def _try_gemini_draft(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=20) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         candidates = data.get("candidates") or []
         if not candidates:
+            logger.warning(
+                "Gemini API returned no candidates for model=%s ticket=%s: %s",
+                model,
+                ticket.ticket_number,
+                data.get("promptFeedback") or data,
+            )
             return None
         parts = candidates[0].get("content", {}).get("parts") or []
         text = "".join(p.get("text", "") for p in parts).strip()
-        return text or None
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, IndexError):
+        if not text:
+            logger.warning(
+                "Gemini API returned empty text for model=%s ticket=%s finishReason=%s",
+                model,
+                ticket.ticket_number,
+                candidates[0].get("finishReason"),
+            )
+            return None
+        return text
+    except urllib.error.HTTPError as exc:
+        error_body = ""
+        try:
+            error_body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        logger.error(
+            "Gemini API HTTP %s for model=%s ticket=%s: %s",
+            exc.code,
+            model,
+            ticket.ticket_number,
+            error_body or exc.reason,
+        )
+        return None
+    except urllib.error.URLError as exc:
+        logger.error(
+            "Gemini API network/URL error for model=%s ticket=%s: %s",
+            model,
+            ticket.ticket_number,
+            exc.reason,
+        )
+        return None
+    except (TimeoutError, json.JSONDecodeError, KeyError, IndexError) as exc:
+        logger.error(
+            "Gemini API response/timeout error for model=%s ticket=%s: %r",
+            model,
+            ticket.ticket_number,
+            exc,
+        )
+        return None
+    except Exception as exc:
+        logger.exception(
+            "Unexpected Gemini API error for model=%s ticket=%s: %r",
+            model,
+            ticket.ticket_number,
+            exc,
+        )
         return None
 
 

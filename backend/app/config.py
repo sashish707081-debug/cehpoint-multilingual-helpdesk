@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     auto_create_tables: bool = True
 
     gemini_api_key: Optional[str] = None
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-flash-latest"
 
     @property
     def cors_origin_list(self) -> list[str]:
