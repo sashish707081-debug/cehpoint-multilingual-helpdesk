@@ -282,7 +282,7 @@ async function request<T>(
 }
 
 export function fetchHealth(): Promise<HealthResponse> {
-  return request<HealthResponse>("/health");
+  return request<HealthResponse>("/api/health");
 }
 
 export function loginRequest(email: string, password: string): Promise<LoginResponse> {
